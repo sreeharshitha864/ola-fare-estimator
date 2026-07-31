@@ -1,0 +1,104 @@
+"""
+fare_formula.py
+================
+Realistic Indian ride-hailing pricing rules, modeled on typical Ola/Uber
+Bangalore pricing (base fare + per-km + per-min + traffic surge).
+
+WHY THIS EXISTS:
+The raw Bookings-100000-Rows.xlsx has a `Booking_Value` column that is NOT
+correlated with distance, time, or vehicle type (checked: corr ~ 0.002).
+It looks randomly generated -- great for cancellation/ops analytics, useless
+for training a fare-vs-distance model. So we use the REAL distance/time/
+vehicle-type distribution from the dataset, but generate a REALISTIC fare
+target using this formula, and train the ML models on that. This is
+disclosed to the user in the README and in the app UI.
+"""
+
+import numpy as np
+
+# Per-vehicle-type pricing (₹) - base fare, per-km rate, per-min rate
+VEHICLE_PRICING = {
+    "Bike":        {"base": 15, "per_km": 5.0,  "per_min": 0.5},
+    "eBike":       {"base": 12, "per_km": 4.5,  "per_min": 0.4},
+    "Auto":        {"base": 25, "per_km": 11.0, "per_min": 1.0},
+    "Mini":        {"base": 40, "per_km": 12.0, "per_min": 1.5},
+    "Prime Sedan": {"base": 60, "per_km": 15.0, "per_min": 2.0},
+    "Prime Plus":  {"base": 70, "per_km": 16.5, "per_min": 2.2},
+    "Prime SUV":   {"base": 80, "per_km": 18.0, "per_min": 2.5},
+}
+
+TRAFFIC_MULTIPLIER = {"Low": 1.00, "Medium": 1.15, "High": 1.35}
+TRAFFIC_SPEED_KMPH = {"Low": 32, "Medium": 20, "High": 12}  # avg speed assumption
+
+SERVICE_FEE_RATE = 0.08   # platform/service fee
+TAX_RATE = 0.05           # GST-style tax
+
+
+def traffic_level(hour: int) -> str:
+    if 7 <= hour <= 10 or 17 <= hour <= 21:
+        return "High"
+    elif 11 <= hour <= 16 or 22 <= hour <= 23:
+        return "Medium"
+    else:
+        return "Low"
+
+
+def estimate_duration_min(distance_km: float, traffic: str) -> float:
+    speed = TRAFFIC_SPEED_KMPH[traffic]
+    return (distance_km / speed) * 60.0
+
+
+def fare_breakdown(distance_km: float, hour: int, is_weekend: bool,
+                    vehicle_type: str, weather: str = "Normal"):
+    """Returns a dict with each fare component, for the given trip inputs."""
+    pricing = VEHICLE_PRICING.get(vehicle_type, VEHICLE_PRICING["Mini"])
+    traffic = traffic_level(hour)
+    duration = estimate_duration_min(distance_km, traffic)
+
+    base_fare = pricing["base"]
+    distance_charge = pricing["per_km"] * distance_km
+    time_charge = pricing["per_min"] * duration
+
+    subtotal = base_fare + distance_charge + time_charge
+    traffic_charge = subtotal * (TRAFFIC_MULTIPLIER[traffic] - 1.0)
+
+    weekend_night_surge = 0.0
+    if is_weekend and hour >= 20:
+        weekend_night_surge = subtotal * 0.10  # Friday/Saturday night demand
+
+    weather_charge = 0.0
+    if weather == "Rain":
+        weather_charge = (subtotal + traffic_charge) * 0.12
+    elif weather == "Sunny":
+        weather_charge = 0.0
+
+    pre_fee_total = subtotal + traffic_charge + weekend_night_surge + weather_charge
+    service_fee = pre_fee_total * SERVICE_FEE_RATE
+    tax = (pre_fee_total + service_fee) * TAX_RATE
+
+    total = pre_fee_total + service_fee + tax
+
+    return {
+        "base_fare": round(base_fare, 2),
+        "distance_charge": round(distance_charge, 2),
+        "time_charge": round(time_charge, 2),
+        "traffic_charge": round(traffic_charge, 2),
+        "weekend_night_surge": round(weekend_night_surge, 2),
+        "weather_charge": round(weather_charge, 2),
+        "service_fee": round(service_fee, 2),
+        "tax": round(tax, 2),
+        "total_fare": round(total, 2),
+        "traffic_level": traffic,
+        "duration_min": round(duration, 1),
+    }
+
+
+def synthetic_fare(distance_km, hour, day_of_week, vehicle_type, rng=None):
+    """Generate a realistic fare with small random noise, used as the ML
+    training target (see module docstring)."""
+    if rng is None:
+        rng = np.random.default_rng()
+    is_weekend = day_of_week in (5, 6)
+    bd = fare_breakdown(distance_km, hour, is_weekend, vehicle_type)
+    noise = rng.normal(loc=1.0, scale=0.06)  # +-6% realistic noise
+    return max(bd["base_fare"], round(bd["total_fare"] * noise, 2))

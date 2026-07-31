@@ -1,0 +1,14 @@
+{
+  "linear_regression": {
+    "MAE": 141.73,
+    "RMSE": 187.54,
+    "R2": 0.8578,
+    "CV_R2_mean": 0.8576
+  },
+  "random_forest": {
+    "MAE": 31.64,
+    "RMSE": 50.74,
+    "R2": 0.9896,
+    "CV_R2_mean": 0.9898
+  }
+}
